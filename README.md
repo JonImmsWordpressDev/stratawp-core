@@ -89,6 +89,25 @@ Manages Vite-built assets with proper enqueuing and dependencies.
 
 Auto-registers Gutenberg blocks from Vite plugin.
 
+### Headless Component (opt-in)
+
+Not in the default list. Add `new \StrataWP\Components\Headless()` to expose each post's parsed blocks as a read-only `blocks` REST field on posts, pages and REST-enabled custom post types: block name, attributes (with the registered defaults applied), inner blocks, and the block's rendered HTML as a fallback. The field is only added to items the REST request can already read, and is empty for password-protected posts until the password is given.
+
+- `stratawp_headless_block_attributes` (`$attributes, $block_name, $block`): drop attributes that should not be public.
+- `stratawp_headless_post_types` (`$types`): change which post types get the field.
+
+**Preview and revalidation.** Give it the frontend URL and a shared secret, as constructor arguments or as the `STRATAWP_HEADLESS_FRONTEND_URL` and `STRATAWP_HEADLESS_SECRET` constants in `wp-config.php`. Both are needed; without them nothing below is hooked.
+
+```php
+new \StrataWP\Components\Headless( 'https://www.example.com', STRATAWP_HEADLESS_SECRET );
+```
+
+- The editor's Preview button goes to `<frontend>/api/draft?token=...`. The token is `base64url(claims).base64url(HMAC-SHA256)` with the post's `id`, `type`, public `path` and an `exp` 5 minutes ahead. `createDraftModeRoute()` in `@stratawp/headless/next` verifies it.
+- Publishing, updating, unpublishing and trashing a post sends a non-blocking `POST <frontend>/api/revalidate` with `{ event, id, type, slug, path, timestamp }` and an `X-StrataWP-Signature: sha256=<hex HMAC of the body>` header. `createRevalidateRoute()` verifies it. Draft saves, revisions and autosaves send nothing.
+- `stratawp_headless_preview_path` / `stratawp_headless_revalidate_path`: change the frontend routes (defaults `/api/draft` and `/api/revalidate`).
+- `stratawp_headless_preview_ttl` (`$seconds`): token lifetime.
+- `stratawp_headless_webhook_payload` (`$payload, $post`): change the webhook body before it is signed.
+
 ### Performance Component
 
 Implements performance optimizations:
