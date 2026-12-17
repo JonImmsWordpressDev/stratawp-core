@@ -73,8 +73,8 @@ class Icons implements ComponentInterface, TemplatingComponentInterface {
 	/**
 	 * Render an icon (echoes HTML)
 	 *
-	 * @param string $name Icon name (without flaticon- prefix).
-	 * @param array  $args {
+	 * @param string                $name Icon name (without flaticon- prefix).
+	 * @param array<string, string> $args {
 	 *     Optional. Icon rendering arguments.
 	 *
 	 *     @type string $size       Icon size: sm, md, lg, xl. Default empty.
@@ -89,8 +89,8 @@ class Icons implements ComponentInterface, TemplatingComponentInterface {
 	/**
 	 * Get icon HTML markup
 	 *
-	 * @param string $name Icon name (without flaticon- prefix).
-	 * @param array  $args {
+	 * @param string                $name Icon name (without flaticon- prefix).
+	 * @param array<string, string> $args {
 	 *     Optional. Icon rendering arguments.
 	 *
 	 *     @type string $size       Icon size: sm, md, lg, xl. Default empty.
@@ -191,7 +191,8 @@ class Icons implements ComponentInterface, TemplatingComponentInterface {
 		}
 
 		$css_file = $this->get_css_file_path();
-		$version  = ! empty( $css_file ) && file_exists( $css_file ) ? filemtime( $css_file ) : '1.0.0';
+		$mtime    = ! empty( $css_file ) && file_exists( $css_file ) ? filemtime( $css_file ) : false;
+		$version  = false !== $mtime ? (string) $mtime : '1.0.0';
 
 		wp_enqueue_style( 'stratawp-icons', $css_url, array(), $version );
 
@@ -266,7 +267,7 @@ class Icons implements ComponentInterface, TemplatingComponentInterface {
 	 * @return string CSS string with size utility rules.
 	 */
 	protected function get_size_utilities_css(): string {
-		return <<<CSS
+		return <<<'CSS'
 .strata-icon--sm { font-size: 0.875rem; }
 .strata-icon--md { font-size: 1.25rem; }
 .strata-icon--lg { font-size: 1.75rem; }

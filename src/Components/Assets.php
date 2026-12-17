@@ -11,21 +11,30 @@ use StrataWP\ComponentInterface;
 
 /**
  * Asset management for Vite-built assets and web fonts
+ *
+ * @phpstan-type ManifestEntry array{file: string, css?: list<string>, imports?: list<string>, dependencies?: list<string>}
  */
 class Assets implements ComponentInterface {
 	/**
 	 * Vite manifest
 	 *
-	 * @var array|null
+	 * @var array<string, ManifestEntry>|null
 	 */
 	protected ?array $manifest = null;
 
 	/**
 	 * Google Fonts to load
 	 *
-	 * @var array
+	 * @var array<string>
 	 */
 	protected array $google_fonts = array();
+
+	/**
+	 * Dev-server URL read from dist/hot, cached per request (false: not read yet)
+	 *
+	 * @var string|null|false
+	 */
+	protected $dev_server_url = false;
 
 	/**
 	 * {@inheritdoc}
@@ -78,8 +87,26 @@ class Assets implements ComponentInterface {
 
 	/**
 	 * Enqueue front-end assets
+	 *
+	 * While the Vite dev server runs (see dev_server_url()), the theme's
+	 * main entry and the Vite client load from the dev server instead, and
+	 * no built entry script or CSS is enqueued, so stale built CSS never
+	 * loads next to the CSS Vite serves.
 	 */
 	public function enqueue_assets(): void {
+		$dev_server = $this->dev_server_url();
+
+		if ( null !== $dev_server ) {
+			wp_enqueue_script_module( 'stratawp-vite-client', $dev_server . '/@vite/client', array(), null );
+			wp_enqueue_script_module(
+				'stratawp-main',
+				$dev_server . '/src/js/main.ts',
+				array( array( 'id' => 'stratawp-vite-client' ) ),
+				null
+			);
+			return;
+		}
+
 		$manifest = $this->get_manifest();
 
 		if ( ! $manifest ) {
@@ -88,13 +115,53 @@ class Assets implements ComponentInterface {
 
 		// Enqueue main theme script
 		if ( isset( $manifest['src/js/main.ts'] ) ) {
-			$this->enqueue_from_manifest( 'stratawp-main', 'src/js/main.ts' );
+			$this->enqueue_module_from_manifest( 'stratawp-main', 'src/js/main.ts' );
 		}
 
 		// Enqueue main theme styles
 		if ( isset( $manifest['src/css/main.css'] ) ) {
 			$this->enqueue_from_manifest( 'stratawp-styles', 'src/css/main.css', 'style' );
 		}
+	}
+
+	/**
+	 * URL of the running Vite dev server, or null when it is not running
+	 *
+	 * The StrataWP Vite plugin writes the URL the browser should use to
+	 * dist/hot while `vite` serves, and deletes the file when it stops. Only
+	 * a `local` environment (WP_ENVIRONMENT_TYPE) reads it, so a hot file
+	 * deployed by mistake is ignored. No HTTP request is made.
+	 *
+	 * @return string|null Dev-server URL without a trailing slash.
+	 */
+	public function dev_server_url(): ?string {
+		if ( false !== $this->dev_server_url ) {
+			return $this->dev_server_url;
+		}
+
+		$this->dev_server_url = null;
+
+		if ( 'local' !== wp_get_environment_type() ) {
+			return null;
+		}
+
+		$hot_file = get_template_directory() . '/dist/hot';
+
+		if ( ! is_file( $hot_file ) || ! is_readable( $hot_file ) ) {
+			return null;
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- reads the theme's local hot file, not a URL.
+		$contents = file_get_contents( $hot_file );
+		$url      = rtrim( trim( (string) $contents ), '/' );
+
+		if ( ! preg_match( '#^https?://[^\s/]+#i', $url ) ) {
+			return null;
+		}
+
+		$this->dev_server_url = $url;
+
+		return $url;
 	}
 
 	/**
@@ -164,13 +231,98 @@ class Assets implements ComponentInterface {
 	}
 
 	/**
+	 * Enqueue a script entry from the manifest as a script module
+	 *
+	 * Vite builds entries as ES modules: once an entry imports a package or
+	 * uses import(), the built file has import statements and only runs as
+	 * type="module". Each chunk in the entry's `imports` is registered as a
+	 * module dependency, so WordPress prints modulepreload links for it.
+	 * Dynamic imports are loaded at runtime by Vite's own preload helper.
+	 *
+	 * Entries and chunks get no ?ver: the built files import each other by
+	 * relative URL without a query string, so a versioned URL is a second
+	 * module that the browser fetches (and could run) again, and the
+	 * modulepreload is wasted. Vite already hashes their file names.
+	 *
+	 * @param string $id  Script module ID.
+	 * @param string $src Source path in manifest.
+	 */
+	protected function enqueue_module_from_manifest( string $id, string $src ): void {
+		$manifest = $this->get_manifest();
+
+		if ( ! isset( $manifest[ $src ] ) ) {
+			return;
+		}
+
+		$entry = $manifest[ $src ];
+		$url   = get_template_directory_uri() . '/dist/' . $entry['file'];
+
+		$seen = array();
+		$deps = $this->register_module_imports( $entry, $seen );
+
+		wp_enqueue_script_module( $id, $url, $deps, null );
+
+		$this->enqueue_entry_css( $id, $entry, $this->entry_version( $entry ) );
+	}
+
+	/**
+	 * Register the chunks a manifest entry imports as script modules
+	 *
+	 * Chunks are registered depth first, so a chunk's own imports exist
+	 * before it. Each chunk is registered once, even when imported by
+	 * several chunks or in a cycle. Vite lists CSS imported by a shared
+	 * chunk (an npm package's stylesheet, say) on that chunk, not on the
+	 * entry, so it is enqueued here.
+	 *
+	 * @param array               $entry Manifest entry.
+	 * @param array<string, true> $seen  Manifest keys already registered (by reference).
+	 * @return array<int, array{id: string}> The entry's direct imports, as module dependencies.
+	 *
+	 * @phpstan-param ManifestEntry $entry
+	 */
+	protected function register_module_imports( array $entry, array &$seen ): array {
+		$manifest = $this->get_manifest();
+		$ids      = array();
+
+		foreach ( $entry['imports'] ?? array() as $key ) {
+			if ( ! isset( $manifest[ $key ]['file'] ) ) {
+				continue;
+			}
+
+			$chunk = $manifest[ $key ];
+			$id    = 'stratawp-chunk-' . $chunk['file'];
+			$ids[] = array( 'id' => $id );
+
+			if ( isset( $seen[ $key ] ) ) {
+				continue;
+			}
+			$seen[ $key ] = true;
+
+			$chunk_deps = $this->register_module_imports( $chunk, $seen );
+
+			wp_register_script_module(
+				$id,
+				get_template_directory_uri() . '/dist/' . $chunk['file'],
+				$chunk_deps,
+				null
+			);
+
+			$this->enqueue_entry_css( $id, $chunk, $this->entry_version( $chunk ) );
+		}
+
+		return $ids;
+	}
+
+	/**
 	 * Enqueue every stylesheet in a manifest entry's `css` array
 	 *
-	 * @param string     $handle  Base handle; each file gets an index suffix.
-	 * @param array      $entry   Manifest entry.
-	 * @param string|int $version Asset version.
+	 * @param string $handle  Base handle; each file gets an index suffix.
+	 * @param array  $entry   Manifest entry.
+	 * @param string $version Asset version.
+	 *
+	 * @phpstan-param ManifestEntry $entry
 	 */
-	protected function enqueue_entry_css( string $handle, array $entry, $version ): void {
+	protected function enqueue_entry_css( string $handle, array $entry, string $version ): void {
 		if ( empty( $entry['css'] ) ) {
 			return;
 		}
@@ -188,18 +340,21 @@ class Assets implements ComponentInterface {
 	 * Version for a manifest entry, from its built file's modification time
 	 *
 	 * @param array $entry Manifest entry.
-	 * @return string|int
+	 * @return string
+	 *
+	 * @phpstan-param ManifestEntry $entry
 	 */
-	protected function entry_version( array $entry ) {
-		$path = get_template_directory() . '/dist/' . $entry['file'];
+	protected function entry_version( array $entry ): string {
+		$path  = get_template_directory() . '/dist/' . $entry['file'];
+		$mtime = file_exists( $path ) ? filemtime( $path ) : false;
 
-		return file_exists( $path ) ? filemtime( $path ) : '1.0.0';
+		return false !== $mtime ? (string) $mtime : '1.0.0';
 	}
 
 	/**
 	 * Get Vite manifest
 	 *
-	 * @return array|null
+	 * @return array<string, ManifestEntry>|null
 	 */
 	protected function get_manifest(): ?array {
 		if ( null !== $this->manifest ) {
@@ -212,31 +367,42 @@ class Assets implements ComponentInterface {
 			return null;
 		}
 
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- reads the theme's local Vite manifest, not a URL.
 		$manifest_content = file_get_contents( $manifest_path );
-		$this->manifest   = json_decode( $manifest_content, true );
+		$manifest         = false !== $manifest_content ? json_decode( $manifest_content, true ) : null;
+		$this->manifest   = is_array( $manifest ) ? $manifest : null;
 
 		return $this->manifest;
 	}
 
 	/**
 	 * Add preconnect hints for Google Fonts via Performance component filter
+	 *
+	 * The filter runs when Performance prints the hints on `wp_head`, so
+	 * fonts added with set_google_fonts() or add_google_font() after
+	 * initialize() still get their hints.
 	 */
 	public function add_font_preconnect(): void {
+		add_filter( 'stratawp_preconnect_hints', array( $this, 'add_font_preconnect_hints' ) );
+	}
+
+	/**
+	 * Add the Google Fonts origins to the preconnect hints when fonts are set.
+	 *
+	 * @param array<int, mixed> $hints Preconnect hints.
+	 * @return array<int, mixed>
+	 */
+	public function add_font_preconnect_hints( array $hints ): array {
 		if ( empty( $this->google_fonts ) ) {
-			return;
+			return $hints;
 		}
 
-		add_filter(
-			'stratawp_preconnect_hints',
-			function ( array $hints ): array {
-				$hints[] = 'https://fonts.googleapis.com';
-				$hints[] = array(
-					'href'        => 'https://fonts.gstatic.com',
-					'crossorigin' => true,
-				);
-				return $hints;
-			}
+		$hints[] = 'https://fonts.googleapis.com';
+		$hints[] = array(
+			'href'        => 'https://fonts.gstatic.com',
+			'crossorigin' => true,
 		);
+		return $hints;
 	}
 
 	/**
@@ -283,7 +449,7 @@ class Assets implements ComponentInterface {
 	/**
 	 * Set Google Fonts to load
 	 *
-	 * @param array $fonts Array of font strings (e.g., ['Inter:wght@400;700']).
+	 * @param array<string> $fonts Array of font strings (e.g., ['Inter:wght@400;700']).
 	 * @return self
 	 */
 	public function set_google_fonts( array $fonts ): self {

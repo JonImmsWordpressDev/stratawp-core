@@ -26,3 +26,11 @@ require_once dirname(__DIR__) . '/vendor/autoload.php';
 if (!class_exists('WP_Theme_JSON_Data')) {
     require_once __DIR__ . '/Stubs/WP_Theme_JSON_Data.php';
 }
+
+if (!class_exists('WP_Error')) {
+    require_once __DIR__ . '/Stubs/WP_Error.php';
+}
+
+if (!class_exists('WP_Post')) {
+    require_once __DIR__ . '/Stubs/WP_Post.php';
+}

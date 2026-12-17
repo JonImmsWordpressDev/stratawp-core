@@ -16,6 +16,11 @@ use InvalidArgumentException;
  */
 class Theme {
 	/**
+	 * StrataWP framework version, kept equal to the @stratawp/cli package version.
+	 */
+	public const VERSION = '3.0.0';
+
+	/**
 	 * Theme components
 	 *
 	 * @var ComponentInterface[]
@@ -61,7 +66,7 @@ class Theme {
 				throw new InvalidArgumentException(
 					sprintf(
 						'Component must implement ComponentInterface, %s given',
-						get_class( $component )
+						esc_html( get_class( $component ) )
 					)
 				);
 			}
@@ -103,12 +108,36 @@ class Theme {
 			$component->initialize();
 		}
 
+		add_action( 'wp_print_footer_scripts', array( $this, 'print_console_credit' ) );
+
 		/**
 		 * Fires after theme initialization
 		 *
 		 * @param Theme $theme Theme instance
 		 */
 		do_action( 'stratawp_initialized', $this );
+	}
+
+	/**
+	 * Print the framework credit to the browser console on the front end.
+	 *
+	 * The credit names no version, so it does not tell visitors which release
+	 * a site runs. It prints through wp_print_inline_script_tag(), so CSP nonce
+	 * filters apply. Return false from `stratawp_console_credit` to turn it off.
+	 */
+	public function print_console_credit(): void {
+		/**
+		 * Filter whether the front end logs the StrataWP credit to the browser console.
+		 *
+		 * @param bool $enabled Whether to print the credit. Default true.
+		 */
+		if ( ! apply_filters( 'stratawp_console_credit', true ) ) {
+			return;
+		}
+
+		$message = 'This site proudly runs on the StrataWP theme framework';
+
+		wp_print_inline_script_tag( 'console.info(' . wp_json_encode( $message ) . ');' );
 	}
 
 	/**
@@ -130,7 +159,7 @@ class Theme {
 	public function component( string $slug ): ComponentInterface {
 		if ( ! isset( $this->components[ $slug ] ) ) {
 			throw new InvalidArgumentException(
-				sprintf( 'Component "%s" not found', $slug )
+				sprintf( 'Component "%s" not found', esc_html( $slug ) )
 			);
 		}
 
@@ -159,7 +188,6 @@ class Theme {
 			new Components\BlockStyles(),
 			new Components\Performance(),
 			new Components\Accessibility(),
-			new Components\ConditionalStyles(),
 			new Components\ImageSizes(),
 			new Components\CriticalCss(),
 		);

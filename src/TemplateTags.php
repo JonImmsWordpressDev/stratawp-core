@@ -59,15 +59,15 @@ class TemplateTags {
 	/**
 	 * Magic method to call template tags
 	 *
-	 * @param string $method Method name.
-	 * @param array  $args   Arguments.
+	 * @param string       $method Method name.
+	 * @param array<mixed> $args   Arguments.
 	 * @return mixed
 	 * @throws BadMethodCallException If method doesn't exist.
 	 */
 	public function __call( string $method, array $args ) {
 		if ( ! isset( $this->tags[ $method ] ) ) {
 			throw new BadMethodCallException(
-				sprintf( 'Template tag "%s" does not exist', $method )
+				sprintf( 'Template tag "%s" does not exist', esc_html( $method ) )
 			);
 		}
 

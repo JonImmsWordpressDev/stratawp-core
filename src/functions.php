@@ -32,7 +32,9 @@ if ( ! function_exists( 'stratawp_asset_url' ) ) {
 			return '';
 		}
 
-		$manifest = json_decode( file_get_contents( $manifest_path ), true );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- reads the theme's local Vite manifest, not a URL.
+		$contents = file_get_contents( $manifest_path );
+		$manifest = false !== $contents ? json_decode( $contents, true ) : null;
 
 		if ( ! isset( $manifest[ $asset ] ) ) {
 			return '';
@@ -46,9 +48,9 @@ if ( ! function_exists( 'stratawp_template_part' ) ) {
 	/**
 	 * Load a template part with context
 	 *
-	 * @param string $slug Template slug.
-	 * @param string $name Optional. Template name.
-	 * @param array  $args Optional. Arguments to pass to template.
+	 * @param string               $slug Template slug.
+	 * @param string               $name Optional. Template name.
+	 * @param array<string, mixed> $args Optional. Arguments to pass to template.
 	 */
 	function stratawp_template_part( string $slug, string $name = '', array $args = array() ): void {
 		if ( ! empty( $args ) ) {
