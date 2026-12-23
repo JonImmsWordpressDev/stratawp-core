@@ -16,11 +16,13 @@ Every `v*` tag of the StrataWP repo publishes this package, unchanged, to the re
 
 ### Themes from the StrataWP CLI
 
-`npx create-stratawp` themes already require `stratawp/core` in `composer.json`, and also ship a copy of core in `vendor/stratawp/core`, so they boot before you run Composer. `composer install` swaps that copy for the release `composer.json` asks for; update it with:
+`npx create-stratawp` themes already require `stratawp/core` in `composer.json`, and also ship a copy of core in `vendor/stratawp/core`, so they boot before you run Composer. `composer install` swaps that copy for the release `composer.json` asks for and writes `composer.lock`. `create-stratawp` runs it for you when Composer is installed (not with `--skip-install`); update core with:
 
 ```bash
 composer update stratawp/core
 ```
+
+Composer only updates a single package when `composer.lock` exists. If the theme has none (Composer was missing when you scaffolded, you passed `--skip-install`, or the lock was never committed), run `composer install` first; `stratawp doctor` warns about a missing lock.
 
 Themes without Composer keep working on the copy in `vendor/stratawp/core` and its Composer-free `autoload.php`. To update one, copy a newer `src/` and `autoload.php` over it (from the mirror, or from a newly scaffolded theme). `stratawp bundle` always puts core, with that autoloader, into the production bundle, and runs `composer install` first when `composer.json` requires `stratawp/core` but `vendor/` has no core yet (a fresh clone).
 
@@ -165,7 +167,7 @@ Each release then also needs `<zip name>.sig`, the base64 detached Ed25519 signa
 
 ### ImageSizes Component
 
-In the default list. Tunes the `sizes` attribute of content images and post thumbnails, and serves the AVIF and WebP copies that the Vite plugin's image step writes next to each `src/images` file in `dist/images` (`hero.jpg` gets `hero.avif` and `hero.webp`).
+In the default list. Tunes the `sizes` attribute of content images and post thumbnails, and serves the AVIF and WebP copies that the Vite plugin's image step writes next to each `src/images` file in `dist/images` (`hero.jpg` gets `hero.avif` and `hero.webp`), plus the narrower copies it writes for `srcset` (`hero-640w.jpg`, `hero-640w.avif`, `hero-640w.webp`; see the plugin's `images.widths` option).
 
 **`strata_picture()` template tag.** Prints a built theme image, with a path relative to `dist/`:
 
@@ -173,9 +175,9 @@ In the default list. Tunes the `sizes` attribute of content images and post thum
 <?php strata_picture( 'images/hero.jpg', array( 'alt' => __( 'Our team', 'my-theme' ), 'sizes' => '100vw' ) ); ?>
 ```
 
-It prints `<picture>` with an `image/avif` and an `image/webp` `<source>` for each sibling that exists, then the original as the `<img>`. With no siblings it prints the `<img>` alone, and with no built file it prints nothing. `alt` is the alternative text, and every other argument (`sizes`, `class`, `loading`, `decoding` and so on) becomes an `<img>` attribute. When neither `width` nor `height` is given, both are read from the file. `strata_get_picture()` returns the markup instead of printing it. The functions are defined when the component initializes.
+It prints `<picture>` with an `image/avif` and an `image/webp` `<source>` for each sibling that exists, then the original as the `<img>`. When the build wrote width variants, each `<source>` and the `<img>` get a `srcset` with `w` descriptors (the variants narrower than the image, then the full-size file at its own width) and a `sizes`: the one you pass, else `(max-width: Npx) 100vw, Npx` with N the `width` you pass or the image's own width. With no siblings it prints the `<img>` alone, and with no built file it prints nothing. `alt` is the alternative text, and every other argument (`sizes`, `class`, `loading`, `decoding` and so on) becomes an `<img>` attribute. When neither `width` nor `height` is given, both are read from the file. `strata_get_picture()` returns the markup instead of printing it. The functions are defined when the component initializes.
 
-**Image blocks.** On output (`render_block`), a `core/image` block whose `<img>` points at the theme's (or parent theme's) `dist/images/` is wrapped in `<picture>` with the same sources, when at least one sibling exists. The saved block markup is not changed, so the editor never flags the block as invalid. To use it in a pattern, keep the image in `src/images` and point the block at the build:
+**Image blocks.** On output (`render_block`), a `core/image` block whose `<img>` points at the theme's (or parent theme's) `dist/images/` is wrapped in `<picture>` with the same sources, when at least one sibling exists. With width variants, the `<img>` also gets a `srcset` (unless it has one), a `sizes` (unless it has one; capped at the block's fixed pixel width, else the image's own width) and the image's `width` and `height` (unless it has either). The saved block markup is not changed, so the editor never flags the block as invalid. To use it in a pattern, keep the image in `src/images` and point the block at the build:
 
 ```php
 <figure class="wp-block-image"><img src="<?php echo esc_url( get_theme_file_uri( 'dist/images/hero.jpg' ) ); ?>" alt=""/></figure>
@@ -190,6 +192,14 @@ Implements performance optimizations:
 - Resource hints
 - Script defer/async
 - Remove WordPress bloat
+
+**Navigation script on demand.** WordPress loads its navigation script and the Interactivity runtime (about 18 KB gzip) on every page with a responsive menu, though a menu without submenus uses them only when its overlay opens. Turn on `stratawp_lazy_navigation` to load them when a visitor hovers, touches or focuses the menu button:
+
+```php
+add_filter( 'stratawp_lazy_navigation', '__return_true' );
+```
+
+It needs WordPress 7.0 or later. The script still loads with the page when a menu has submenus or another script module needs the runtime.
 
 ## Architecture
 
